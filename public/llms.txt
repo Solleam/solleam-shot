@@ -1,0 +1,15 @@
+# Solleam Shot (shot.solleam.com)
+
+> Free, 100% browser-local code snippet & screenshot beautifier with macOS window frames, gradient backgrounds, and 2x/3x PNG export. 免费纯本地代码与截图美化工具，支持 macOS 窗口框、渐变背景与高清导出。
+
+## Features / 核心功能
+- Code Beautifier (代码美化): Syntax-highlighted code cards with Dark, Light, and Nord themes, optional line numbers, and custom window titles.
+- Screenshot Framer (截图套壳): Upload, drag-and-drop, or press Cmd/Ctrl+V to paste any clipboard screenshot directly into a sleek gradient frame.
+- Customizable padding, corner radius, macOS traffic-light bar, soft shadow, and optional Solleam watermark.
+- One-click 1x/2x/3x high-DPI PNG download or direct copy to clipboard.
+
+## Key Facts / 核心特性
+- Privacy: 100% local HTML5 Canvas rendering — screenshots and code never leave your browser.
+- Ideal for X/Twitter posts, blog banners, documentation, and indie developer demos.
+- Free, no login, no ads, bilingual ZH/EN UI, Light/Dark adaptive.
+- Parent site: https://solleam.com/tools/

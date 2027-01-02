@@ -115,6 +115,7 @@
     }
     canvas#stage { max-width: 100%; height: auto; border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.12); }
     .hint { font-size: 12px; color: var(--muted); margin-top: 10px; text-align: center; }
+    .shot-status { font-size: 12px; color: var(--accent); margin-top: 6px; min-height: 18px; text-align: center; }
     .hidden { display: none; }
     footer { text-align: center; font-size: 12px; color: var(--muted); padding: 16px; }
     footer a { color: var(--accent); text-decoration: none; }
@@ -235,6 +236,7 @@
       <main class="preview-box">
         <canvas id="stage"></canvas>
         <div class="hint" data-i18n="pasteTip">提示：随时按 Cmd/Ctrl + V 可直接粘贴剪贴板截图进入套壳模式</div>
+        <div class="shot-status" id="shot-status" role="status"></div>
       </main>
     </div>
   </div>
@@ -244,6 +246,10 @@
   </footer>
 
   <script>
+    const safeGet = (k, d = "") => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+    const safeSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+    const safeRemove = (k) => { try { localStorage.removeItem(k); } catch {} };
+
     const I18N = {
       zh: {
         modeCode: "代码美化", modeImg: "截图套壳", filename: "窗口标题", codeLabel: "代码片段",
@@ -251,6 +257,10 @@
         bgLabel: "背景渐变", padLabel: "内边距", radLabel: "圆角", scaleLabel: "导出清晰度",
         macFrame: "macOS 窗口栏", shadow: "柔和阴影", lineNums: "行号", watermark: "Solleam 水印",
         download: "下载 PNG", copy: "复制图片", copied: "已复制！",
+        copyErr: "复制失败，当前浏览器可能不支持写入剪贴板图片。",
+        imgErr: "图片加载失败，请换一张图片重试。",
+        overflowWarn: "部分超长代码行已自动换行显示。",
+        sizeErr: "导出尺寸超过浏览器 Canvas 上限 (8192px)，请降低导出清晰度或缩小内容。",
         pasteTip: "提示：随时按 Cmd/Ctrl + V 可直接粘贴剪贴板截图进入套壳模式"
       },
       en: {
@@ -259,6 +269,10 @@
         bgLabel: "Background", padLabel: "Padding", radLabel: "Corner Radius", scaleLabel: "Export Scale",
         macFrame: "macOS Frame", shadow: "Soft Shadow", lineNums: "Line Numbers", watermark: "Solleam Watermark",
         download: "Download PNG", copy: "Copy PNG", copied: "Copied!",
+        copyErr: "Copy failed. Your browser may not support clipboard image writes.",
+        imgErr: "Failed to load image. Please try another file.",
+        overflowWarn: "Long code lines were wrapped to fit the canvas width.",
+        sizeErr: "Export exceeds browser canvas limit (8192px). Lower export scale or shorten content.",
         pasteTip: "Tip: Press Cmd/Ctrl + V anywhere to paste a screenshot directly"
       }
     };
@@ -266,17 +280,26 @@
       ["#0ea5e9", "#6366f1"], ["#f97316", "#ec4899"], ["#10b981", "#06b6d4"], ["#8b5cf6", "#ec4899"],
       ["#1e293b", "#0f172a"], ["#f59e0b", "#ef4444"], ["#e2e8f0", "#cbd5e1"], ["#14b8a6", "#3b82f6"]
     ];
+    const GRAD_NAMES = ["Sky Indigo", "Sunset Pink", "Emerald Cyan", "Violet Pink", "Slate Night", "Amber Red", "Soft Silver", "Teal Blue"];
     const THEMES = {
       dark: { bg: "#181d2a", bar: "#1f2637", fg: "#e6edf3", muted: "#64748b", kw: "#ff7b72", str: "#a5d6ff", num: "#79c0ff", com: "#8b949e", fn: "#d2a8ff" },
       light: { bg: "#ffffff", bar: "#f3f4f6", fg: "#1f2328", muted: "#94a3b8", kw: "#cf222e", str: "#0a3069", num: "#0550ae", com: "#6e7781", fn: "#8250df" },
       nord: { bg: "#2e3440", bar: "#3b4252", fg: "#eceff4", muted: "#616e88", kw: "#81a1c1", str: "#a3be8c", num: "#b48ead", com: "#616e88", fn: "#88c0d0" }
     };
     const KW = new Set(["export","default","async","function","const","let","var","return","if","else","for","while","import","from","new","class","interface","type","def","print","true","false","null","undefined","await","try","catch","package","func","struct","pub","fn"]);
+    const HASH_COMMENT_EXT = /\.(py|sh|bash|zsh|ya?ml|toml|rb|r|pl|conf|ini|env|makefile|dockerfile)$/i;
+    const MAX_CANVAS_DIM = 8192;
 
-    let lang = localStorage.getItem("solleam-lang") || (navigator.language.startsWith("zh") ? "zh" : "en");
-    let theme = localStorage.getItem("solleam-theme") || "";
-    let mode = "code", bgIdx = 0, loadedImg = null;
+    let lang = safeGet("solleam-lang") || ((navigator.language || "").startsWith("zh") ? "zh" : "en");
+    let theme = safeGet("solleam-theme") || "";
+    let mode = "code", bgIdx = 0, loadedImg = null, loadedObjUrl = null, statusTimer = null;
     const $ = id => document.getElementById(id);
+
+    const setStatus = (msg, ms = 3000) => {
+      clearTimeout(statusTimer);
+      $("shot-status").textContent = msg || "";
+      if (msg && ms > 0) statusTimer = setTimeout(() => { $("shot-status").textContent = ""; }, ms);
+    };
 
     const resolvedTheme = () => theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     const applyTheme = () => {
@@ -285,6 +308,7 @@
       $("theme-btn").setAttribute("data-resolved", resolvedTheme() === "dark" ? "dark" : "light"); $("theme-btn").setAttribute("aria-label", resolvedTheme() === "dark" ? "light" : "dark");
     };
     const applyLang = () => {
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
       $("lang-btn").textContent = lang === "zh" ? "EN" : "中";
       document.querySelectorAll("[data-i18n]").forEach(el => { if (I18N[lang][el.dataset.i18n]) el.textContent = I18N[lang][el.dataset.i18n]; });
     };
@@ -320,57 +344,96 @@
       const sys = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
       toggleThemeVT($("theme-btn"), target === "light", () => {
         theme = target === sys ? "" : target;
-        if (theme) localStorage.setItem("solleam-theme", theme); else localStorage.removeItem("solleam-theme");
+        if (theme) safeSet("solleam-theme", theme); else safeRemove("solleam-theme");
         applyTheme();
       });
     };
     
     const __syncFooter = () => { const p = $("footer-prefix"), s = $("footer-suffix"); if (p) p.textContent = lang === "zh" ? "由 " : "Made by "; if (s) s.textContent = lang === "zh" ? " 制作 · 纯本地 Canvas 渲染" : " · 100% Local Canvas Rendering"; };
-    $("lang-btn").onclick = () => { lang = lang === "zh" ? "en" : "zh"; localStorage.setItem("solleam-lang", lang); applyLang(); __syncFooter(); };
+    $("lang-btn").onclick = () => { lang = lang === "zh" ? "en" : "zh"; safeSet("solleam-lang", lang); applyLang(); __syncFooter(); };
     __syncFooter();
 
     // Build swatches
-    $("swatches").innerHTML = GRADIENTS.map((g, i) => `<button class="sw ${i === 0 ? "active" : ""}" data-bg="${i}" style="background:linear-gradient(135deg,${g[0]},${g[1]})" type="button"></button>`).join("");
+    $("swatches").innerHTML = GRADIENTS.map((g, i) => `<button class="sw ${i === 0 ? "active" : ""}" data-bg="${i}" aria-label="${GRAD_NAMES[i]}" style="background:linear-gradient(135deg,${g[0]},${g[1]})" type="button"></button>`).join("");
     $("swatches").querySelectorAll(".sw").forEach(b => b.onclick = () => {
       bgIdx = Number(b.dataset.bg);
       $("swatches").querySelectorAll(".sw").forEach(x => x.classList.toggle("active", x === b));
       render();
     });
 
-    function tokenize(line) {
+    const NUM_RE = /\d+(?:\.\d+)?/y;
+    const ID_RE = /[A-Za-z_$][A-Za-z0-9_$]*/y;
+    function tokenize(line, allowHashComment) {
       const tokens = [];
       let i = 0;
       while (i < line.length) {
-        if ((line[i] === "/" && line[i+1] === "/") || (line[i] === "#" && (i === 0 || line[i-1] === " "))) {
+        const ch = line[i];
+        if ((ch === "/" && line[i + 1] === "/") || (ch === "#" && (i === 0 || (allowHashComment && (i === 0 || line[i - 1] === " " || line[i - 1] === "\t"))))) {
           tokens.push({ t: "com", v: line.slice(i) }); break;
         }
-        if (line[i] === '"' || line[i] === "'" || line[i] === "`") {
-          const q = line[i]; let j = i + 1;
+        if (ch === '"' || ch === "'" || ch === "`") {
+          const q = ch; let j = i + 1;
           while (j < line.length && line[j] !== q) { if (line[j] === "\\") j++; j++; }
           tokens.push({ t: "str", v: line.slice(i, j + 1) }); i = j + 1; continue;
         }
-        const mNum = line.slice(i).match(/^\b\d+(\.\d+)?\b/);
-        if (mNum) { tokens.push({ t: "num", v: mNum[0] }); i += mNum[0].length; continue; }
-        const mId = line.slice(i).match(/^[A-Za-z_$][A-Za-z0-9_$]*/);
+        NUM_RE.lastIndex = i;
+        const mNum = NUM_RE.exec(line);
+        if (mNum && (i === 0 || !/[A-Za-z0-9_$]/.test(line[i - 1]))) {
+          tokens.push({ t: "num", v: mNum[0] }); i += mNum[0].length; continue;
+        }
+        ID_RE.lastIndex = i;
+        const mId = ID_RE.exec(line);
         if (mId) {
           const w = mId[0];
           const nextCh = line[i + w.length];
           const type = KW.has(w) ? "kw" : (nextCh === "(" ? "fn" : "fg");
           tokens.push({ t: type, v: w }); i += w.length; continue;
         }
-        tokens.push({ t: "fg", v: line[i] }); i++;
+        tokens.push({ t: "fg", v: ch }); i++;
       }
       return tokens;
     }
 
-    function roundRect(ctx, x, y, w, h, r) {
-      ctx.beginPath();
-      ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
-      ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r);
-      ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+    function hexLum(hex) {
+      const c = i => { const v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      return 0.2126 * c(1) + 0.7152 * c(3) + 0.0722 * c(5);
     }
 
-    function render(exportScale) {
+    function roundRect(ctx, x, y, w, h, r) {
+      const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y); ctx.arcTo(x + w, y, x + w, y + h, rr);
+      ctx.arcTo(x + w, y + h, x, y + h, rr); ctx.arcTo(x, y + h, x, y, rr);
+      ctx.arcTo(x, y, x + w, y, rr); ctx.closePath();
+    }
+
+    function wrapTokens(ctx, tokens, maxW) {
+      const rows = [[]];
+      let w = 0;
+      for (const tk of tokens) {
+        const tw = ctx.measureText(tk.v).width;
+        if (w + tw <= maxW || rows[rows.length - 1].length === 0) {
+          if (tw > maxW && tk.v.length > 1) {
+            let chunk = "";
+            for (const ch of tk.v) {
+              const cw = ctx.measureText(chunk + ch).width;
+              if (w + cw > maxW && (chunk || rows[rows.length - 1].length > 0)) {
+                if (chunk) rows[rows.length - 1].push({ t: tk.t, v: chunk });
+                rows.push([]); w = 0; chunk = ch;
+              } else { chunk += ch; }
+            }
+            if (chunk) { rows[rows.length - 1].push({ t: tk.t, v: chunk }); w += ctx.measureText(chunk).width; }
+          } else {
+            rows[rows.length - 1].push(tk); w += tw;
+          }
+        } else {
+          rows.push([tk]); w = tw;
+        }
+      }
+      return rows;
+    }
+
+    function renderToCanvas(canvas, exportScale) {
       const scale = exportScale || Math.min(2, window.devicePixelRatio || 2);
       const pad = Number($("pad").value);
       const rad = Number($("rad").value);
@@ -381,18 +444,27 @@
       $("pad-val").textContent = pad + "px";
       $("rad-val").textContent = rad + "px";
 
-      const canvas = $("stage"), ctx = canvas.getContext("2d");
+      const ctx = canvas.getContext("2d");
       const [g1, g2] = GRADIENTS[bgIdx];
       let innerW = 680, innerH = 340;
       const barH = showFrame ? 40 : 0;
+      const gutter = showNums ? 42 : 0;
+      let wrappedLines = [], didWrap = false;
 
       if (mode === "code") {
+        const titleStr = $("win-title").value.trim();
+        const allowHashComment = HASH_COMMENT_EXT.test(titleStr);
         const lines = ($("code-text").value || " ").split("\n");
         ctx.font = '14px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
         const maxLineW = Math.max(...lines.map(l => ctx.measureText(l).width), 320);
-        const gutter = showNums ? 42 : 0;
-        innerW = Math.min(920, Math.max(460, Math.ceil(maxLineW + gutter + 48)));
-        innerH = barH + lines.length * 24 + 36;
+        innerW = Math.min(1200, Math.max(460, Math.ceil(maxLineW + gutter + 48)));
+        const maxCodeW = Math.max(120, innerW - gutter - 48);
+        lines.forEach((line, idx) => {
+          const rows = wrapTokens(ctx, tokenize(line, allowHashComment), maxCodeW);
+          if (rows.length > 1) didWrap = true;
+          rows.forEach((r, ri) => wrappedLines.push({ num: ri === 0 ? idx + 1 : null, tokens: r }));
+        });
+        innerH = barH + wrappedLines.length * 24 + 36;
       } else if (loadedImg) {
         const maxW = 900;
         const ratio = loadedImg.width > maxW ? maxW / loadedImg.width : 1;
@@ -401,8 +473,11 @@
       }
 
       const W = innerW + pad * 2, H = innerH + pad * 2;
+      if (W * scale > MAX_CANVAS_DIM || H * scale > MAX_CANVAS_DIM) {
+        return { ok: false, error: I18N[lang].sizeErr };
+      }
       canvas.width = W * scale; canvas.height = H * scale;
-      canvas.style.width = Math.min(W, 760) + "px";
+      if (canvas === $("stage")) canvas.style.width = Math.min(W, 760) + "px";
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
 
       // Background gradient
@@ -441,23 +516,21 @@
           ctx.fillStyle = mode === "code" ? th.muted : "#94a3b8";
           ctx.font = '500 12px -apple-system, BlinkMacSystemFont, sans-serif';
           ctx.textAlign = "center";
-          ctx.fillText(title, pad + innerW / 2, pad + 24);
+          ctx.fillText(title, pad + innerW / 2, pad + 24, Math.max(40, innerW - 160));
           ctx.textAlign = "left";
         }
       }
 
       if (mode === "code") {
-        const lines = ($("code-text").value || "").split("\n");
         ctx.font = '14px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-        const gutter = showNums ? 42 : 0;
-        lines.forEach((line, idx) => {
+        wrappedLines.forEach((row, idx) => {
           const y = pad + barH + 28 + idx * 24;
-          if (showNums) {
+          if (showNums && row.num !== null) {
             ctx.fillStyle = th.muted;
-            ctx.fillText(String(idx + 1).padStart(2, " "), pad + 18, y);
+            ctx.fillText(String(row.num).padStart(2, " "), pad + 18, y);
           }
           let x = pad + 22 + gutter;
-          for (const tk of tokenize(line)) {
+          for (const tk of row.tokens) {
             ctx.fillStyle = th[tk.t] || th.fg;
             ctx.fillText(tk.v, x, y);
             x += ctx.measureText(tk.v).width;
@@ -475,12 +548,20 @@
       ctx.restore();
 
       if (showMark) {
-        ctx.fillStyle = "rgba(255,255,255,0.75)";
+        const isLightBg = (hexLum(g1) + hexLum(g2)) / 2 > 0.45;
+        ctx.fillStyle = isLightBg ? "rgba(15,23,42,0.72)" : "rgba(255,255,255,0.78)";
         ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
         ctx.textAlign = "right";
         ctx.fillText("shot.solleam.com", W - 16, H - 12);
         ctx.textAlign = "left";
       }
+      return { ok: true, wrapped: didWrap };
+    }
+
+    function render() {
+      const res = renderToCanvas($("stage"));
+      if (!res.ok) setStatus(res.error, 5000);
+      else if (res.wrapped) setStatus(I18N[lang].overflowWarn, 3500);
     }
 
     function setMode(m) {
@@ -496,9 +577,21 @@
 
     function loadImageFile(file) {
       if (!file || !file.type.startsWith("image/")) return;
+      if (loadedObjUrl) { URL.revokeObjectURL(loadedObjUrl); loadedObjUrl = null; }
+      const objUrl = URL.createObjectURL(file);
       const img = new Image();
-      img.onload = () => { loadedImg = img; setMode("img"); };
-      img.src = URL.createObjectURL(file);
+      img.onload = () => {
+        if (loadedObjUrl && loadedObjUrl !== objUrl) URL.revokeObjectURL(loadedObjUrl);
+        loadedObjUrl = objUrl;
+        loadedImg = img;
+        setMode("img");
+        setStatus("");
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        setStatus(I18N[lang].imgErr, 4000);
+      };
+      img.src = objUrl;
     }
     $("dropzone").onclick = () => $("file-input").click();
     $("file-input").onchange = e => loadImageFile(e.target.files[0]);
@@ -515,23 +608,36 @@
     });
 
     $("dl-btn").onclick = () => {
-      render(Number($("scale").value));
+      const off = document.createElement("canvas");
+      const res = renderToCanvas(off, Number($("scale").value));
+      if (!res.ok) { setStatus(res.error, 5000); return; }
+      const url = off.toDataURL("image/png");
+      if (!url || url === "data:,") { setStatus(I18N[lang].sizeErr, 5000); return; }
       const a = document.createElement("a");
       a.download = "solleam-shot.png";
-      a.href = $("stage").toDataURL("image/png");
+      a.href = url;
       a.click();
-      render();
     };
     $("cp-btn").onclick = async () => {
-      render(Number($("scale").value));
-      $("stage").toBlob(async blob => {
-        try {
-          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-          $("cp-btn").textContent = I18N[lang].copied;
-          setTimeout(() => $("cp-btn").textContent = I18N[lang].copy, 1500);
-        } catch {}
-        render();
-      });
+      try {
+        if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
+          throw new Error("Clipboard API unavailable");
+        }
+        const blobPromise = new Promise((resolve, reject) => {
+          const off = document.createElement("canvas");
+          const res = renderToCanvas(off, Number($("scale").value));
+          if (!res.ok) { reject(new Error(res.error)); return; }
+          off.toBlob(blob => {
+            if (!blob) reject(new Error(I18N[lang].sizeErr));
+            else resolve(blob);
+          }, "image/png");
+        });
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blobPromise })]);
+        $("cp-btn").textContent = I18N[lang].copied;
+        setTimeout(() => { $("cp-btn").textContent = I18N[lang].copy; }, 1500);
+      } catch (e) {
+        setStatus((e && e.message && e.message !== "Clipboard API unavailable") ? e.message : I18N[lang].copyErr, 4500);
+      }
     };
 
     applyTheme(); applyLang(); render();
